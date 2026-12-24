@@ -1,0 +1,21 @@
+{
+  "Version": "1.4",
+  "Configuration": [],
+  "ProjectInfo": {
+    "Name": "SiteTests",
+    "References": [
+      { "Name": "Site", "IsProject": true },
+      "RDTest"
+    ],
+    "Modules": [
+      "AboutControllerTests.bas",
+      "HealthControllerTests.bas",
+      "MessagesTests.bas",
+      "PagesTests.bas",
+      "SwitchesTests.bas"
+    ],
+    "OtherFiles": [],
+    "Folders": [],
+    "build": { "outputType": "Library" }
+  }
+}
