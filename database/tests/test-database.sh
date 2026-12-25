@@ -345,6 +345,297 @@ if [[ $found == *'added|manual.pdf|1.0'* ]]; then passed 'the new category takes
 allowed rdvba_open 'reads the category that the script added, with its download' 'Handbooks manual.pdf' \
     "SELECT c.title_en || ' ' || d.file_name FROM pub.download_category AS c JOIN pub.download AS d ON d.category_id = c.id WHERE c.key = 'invented-manuals'"
 
+# --- the blog
+
+# refresh-blog.sh runs as the server's job does, with a curl of the test's in front of the real one: it gives the file that the test made, and says what it was
+# asked. So no test asks the blog, or anything else outside.
+mkdir -p blog/bin
+chmod 755 blog blog/bin
+cat >blog/bin/curl <<'P'
+#!/bin/bash
+folder=$(dirname -- "$0")/..
+printf '%s\n' "$@" >"$folder/asked.txt"
+[[ ! -e $folder/unreachable ]] || exit 7
+while [[ $# -gt 0 ]]; do
+    [[ $1 != --output ]] || output=$2
+    shift
+done
+cp -- "$folder/feed.xml" "$output"
+cat -- "$folder/status"
+P
+chmod 755 blog/bin/curl
+: >blog/asked.txt
+chmod 666 blog/asked.txt
+echo 200 >blog/status
+
+refresh() {
+    as rdvba-blog env PATH="$work/blog/bin:$PATH" /srv/refresh-blog.sh 2>&1
+}
+# post <title, as XML> <url> <date>
+post() {
+    printf '<item><title>%s</title><link>%s</link><pubDate>%s</pubDate></item>\n' "$1" "$2" "$3"
+}
+# feed <item...>: the feed of the test, as WordPress writes one
+feed() {
+    {
+        printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!-- invented -->' '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">' \
+            '<channel><title>Invented</title><link>https://rubberduckvba.blog</link>'
+        printf '%s\n' "$@"
+        printf '%s\n' '</channel></rss>'
+    } >blog/feed.xml
+}
+posts="SELECT url || ' ' || to_char(posted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' ' || title FROM site.blog_post ORDER BY url"
+home=https://rubberduckvba.blog
+
+# refreshes <what> <number of posts kept> <the table's rows expected>
+refreshes() {
+    local found
+    if found=$(refresh) && [[ $found == *"posts kept: $2."* ]]; then passed "$1"; else failed "$1" "$found"; fi
+    allowed rdvba_owner "$1: the table" "$3" "$posts"
+}
+
+# keeps <what> <the reason said>: the job fails for that reason, and the posts are as they were
+keeps() {
+    local found before
+    before=$(query rdvba_owner "$posts")
+    if found=$(refresh); then
+        failed "$1 changes nothing" "the job succeeded: $found"
+    elif [[ $found != *"$2"*'The last posts stay.'* ]]; then
+        failed "$1 changes nothing" "$found"
+    else
+        allowed rdvba_owner "$1 changes nothing" "$before" "$posts"
+    fi
+}
+
+# a title with quotes, markup, accents, and text that a shell or SQL would run if it were put in a command
+# shellcheck disable=SC2016 # nothing in it may be expanded
+title='&#8220;Quotes&#8221; &amp; l&#8217;été &lt;b&gt;marked&lt;/b&gt; '\''); DROP TABLE site.blog_post; -- $(id) `id` \set x'
+feed "$(post "$title" "$home/2026/02/01/quotes/" 'Sun, 01 Feb 2026 05:30:00 +0200')" \
+    "$(post $'<![CDATA[An  older\n\tpost]]>' "$home/2026/01/15/older/" 'Thu, 15 Jan 2026 15:00:00 +0000')"
+# shellcheck disable=SC1111 # the curly quotes are what the title must keep
+refreshes 'the job stores the posts of the feed' 2 \
+"$home/2026/01/15/older/ 2026-01-15 15:00 An older post
+$home/2026/02/01/quotes/ 2026-02-01 03:30 “Quotes” & l’été <b>marked</b> '); DROP TABLE site.blog_post; -- \$(id) \`id\` \\set x"
+asked=$(sed 's|^/.*/feed\.xml$|FILE|' blog/asked.txt | paste -sd' ')
+expected='--disable --silent --show-error --proto =https --max-time 60 --max-filesize 5242880 --output FILE --write-out %{http_code} https://rubberduckvba.blog/feed/'
+if [[ $asked == "$expected" ]]; then
+    passed "it asks the blog's feed alone, over https, with its limits and no redirect"
+else
+    failed "it asks the blog's feed alone, over https, with its limits and no redirect" "$asked"
+fi
+
+# one post is corrected, one is gone, two are new, and each of the others has one thing wrong
+long=$(printf 'a%.0s' {1..300})
+date='Mon, 02 Feb 2026 12:00:00 +0000'
+feed "$(post 'Corrected' "$home/2026/02/01/quotes/" 'Sun, 01 Feb 2026 03:30:00 +0000')" \
+    "$(post "$long" "$home/long/" "$date")" \
+    "$(post 'The first of two' "$home/twice/" "$date")" \
+    "$(post 'The second of two' "$home/twice/" "$date")" \
+    "$(post "${long}a" "$home/too-long/" "$date")" \
+    "$(post ' ' "$home/no-title/" "$date")" \
+    "$(post 'Elsewhere' 'https://rubberduckvba.blog.example/a/' "$date")" \
+    "$(post 'Elsewhere' 'https://rubberduckvba.blog@example.com/a/' "$date")" \
+    "$(post 'Without https' 'http://rubberduckvba.blog/a/' "$date")" \
+    "$(post 'A script' 'javascript:alert(1)' "$date")" \
+    "$(post 'A space' "$home/a b/" "$date")" \
+    "$(post 'A mark' "$home/&quot;&gt;/" "$date")" \
+    "$(post 'No day' "$home/infinity/" 'infinity')" \
+    "$(post 'Not a day' "$home/february/" 'Mon, 31 Feb 2026 12:00:00 +0000')" \
+    "<item><title>No date</title><link>$home/no-date/</link></item>"
+refreshes 'the job leaves out what it must not store, and follows the feed' 3 \
+"$home/2026/02/01/quotes/ 2026-02-01 03:30 Corrected
+$home/long/ 2026-02-02 12:00 $long
+$home/twice/ 2026-02-02 12:00 The first of two"
+
+# each feed below that can has a post that the table hasn't, so a feed that was wrongly read would show
+new=$(post 'New' "$home/new/" "$date")
+
+feed "$new"
+echo 301 >blog/status
+keeps 'a redirect' 'answered 301.'
+echo 500 >blog/status
+keeps 'an error of the blog' 'answered 500.'
+echo 200 >blog/status
+touch blog/unreachable
+keeps 'a blog out of reach' 'not received.'
+rm blog/unreachable
+feed "$new" "<!--$(head -c 5242880 /dev/zero | tr '\0' a)-->"
+keeps 'a feed over 5 MiB' 'too large.'
+: >blog/feed.xml
+keeps 'an empty feed' 'is empty.'
+feed "$new" '<item><title>Cut marked-feed-9d2a'
+keeps 'a broken feed' 'could not be read'
+printf '<html><body>%s</body></html>\n' "$new" >blog/feed.xml
+keeps 'a page that is no feed' 'no post that can be kept.'
+feed
+keeps 'a feed with no post' 'no post that can be kept.'
+feed "$(post 'Elsewhere' 'https://example.com/a/' "$date")"
+keeps 'a feed whose posts are all refused' 'no post that can be kept.'
+# a document type, with an entity of its own and then one that reads a file of the server
+for entity in '"expanded"' 'SYSTEM "file:///etc/passwd"'; do
+    feed "$(post '&e;' "$home/new/" "$date")" "$new"
+    sed -i "s|^<rss |<!DOCTYPE rss [<!ENTITY e $entity>]>\n<rss |" blog/feed.xml
+    keeps "a feed with a document type, entity $entity," 'no post that can be kept.'
+done
+
+# the server logs a statement that failed, and the feed was its parameter, not a part of it
+for _ in {1..50}; do
+    logged=$(cat "$log")
+    [[ $logged != *'invalid XML document'* ]] || break
+    sleep 0.2
+done
+if [[ $logged == *'invalid XML document'* && $logged != *marked-feed-9d2a* ]]; then passed 'the log has no feed'; else failed 'the log has no feed'; fi
+
+for user in rdvba_open rdvba_site; do
+    allowed "$user" 'reads the posts' '3' 'SELECT count(*) FROM pub.blog_post'
+    refused "$user" 'read the table of posts' 'SELECT title FROM site.blog_post'
+    refused "$user" 'edit a post' "UPDATE pub.blog_post SET title = 'Changed'"
+    refused "$user" 'delete a post' 'DELETE FROM pub.blog_post'
+done
+refused rdvba_blog 'read the posts that visitors read' 'SELECT title FROM pub.blog_post'
+refused rdvba_blog 'empty the table of posts at once' 'TRUNCATE site.blog_post'
+
+# the table's own rules, whoever writes. Each changes a row that follows them
+breaks_rule 'a post elsewhere' 23514 "UPDATE site.blog_post SET url = 'https://example.com/a/' WHERE url = '$home/long/'"
+breaks_rule 'a post with no title' 23514 "UPDATE site.blog_post SET title = ' ' WHERE url = '$home/long/'"
+breaks_rule 'a title of 301 characters' 23514 "UPDATE site.blog_post SET title = title || 'a' WHERE url = '$home/long/'"
+
+# --- the message and the switches
+
+for user in rdvba_open rdvba_site; do
+    allowed "$user" 'reads the switches that the change adds, each at its state' $'downloads true\ngithub false\nsignups false' \
+        "SELECT key || ' ' || is_on FROM pub.switch ORDER BY key"
+done
+
+# invented rows: of four messages, one is to come, one shows, one is over, and the last one is in its dates but nobody said to show it
+query rdvba_owner "
+    INSERT INTO site.message (key, text_en, text_fr, kind, starts_at, ends_at, is_shown) VALUES
+        ('invented-to-come', 'Soon.', 'Bientôt.', 'info', now() + interval '1 day', now() + interval '2 days', true),
+        ('invented-now', 'Now.', 'Maintenant.', 'warning', now() - interval '1 day', now() + interval '1 day', true),
+        ('invented-over', 'Over.', 'Fini.', 'info', now() - interval '2 days', now() - interval '1 day', true);
+    INSERT INTO site.message (key, text_en, text_fr, kind, starts_at, ends_at) VALUES
+        ('invented-hidden', 'Hidden.', 'Caché.', 'info', now() - interval '1 day', now() + interval '1 day');"
+
+for user in rdvba_open rdvba_site; do
+    allowed "$user" 'reads the message that shows now: not one to come, over or hidden' 'invented-now' 'SELECT key FROM pub.message'
+done
+for user in rdvba_open rdvba_site rdvba_blog; do
+    refused "$user" 'read the table of messages' 'SELECT key FROM site.message'
+    refused "$user" 'read the table of switches' 'SELECT key FROM site.switch'
+    refused "$user" 'edit a message' "UPDATE pub.message SET text_en = 'Changed'"
+    refused "$user" 'delete a message' 'DELETE FROM pub.message'
+    refused "$user" 'turn a switch on' 'UPDATE pub.switch SET is_on = true'
+    refused "$user" 'delete a switch' 'DELETE FROM pub.switch'
+done
+refused rdvba_blog 'read the messages that visitors read' 'SELECT key FROM pub.message'
+refused rdvba_blog 'read the switches' 'SELECT key FROM pub.switch'
+
+# now() is the same in the whole of one command, so these two are at the exact moments. The row is rolled back.
+edge="INSERT INTO site.message (key, text_en, text_fr, kind, starts_at, ends_at, is_shown) VALUES ('invented-edge', 'Edge.', 'Bord.', 'info'"
+allowed rdvba_owner 'a message shows from its start' $'invented-edge\ninvented-now' \
+    "BEGIN; $edge, now(), now() + interval '1 day', true); SELECT key FROM pub.message ORDER BY key; ROLLBACK;"
+allowed rdvba_owner 'and no longer at its end' 'invented-now' \
+    "BEGIN; $edge, now() - interval '1 day', now(), true); SELECT key FROM pub.message ORDER BY key; ROLLBACK;"
+
+# each one changes a row that follows every rule, so only the rule it names can refuse it
+change="UPDATE site.message SET"
+of_it="WHERE key = 'invented-now'"
+breaks_rule 'a message of a kind the pages do not have' 23514 "$change kind = 'error' $of_it"
+breaks_rule 'a message with no English text' 23514 "$change text_en = ' ' $of_it"
+breaks_rule 'a message with no French text' 23514 "$change text_fr = '' $of_it"
+breaks_rule 'a message with no key' 23514 "$change key = ' ' $of_it"
+breaks_rule 'a message that ends when it starts' 23514 "$change ends_at = starts_at $of_it"
+breaks_rule 'a message key used twice' 23505 "$change key = 'invented-over' $of_it"
+for column in title_en title_fr off_en off_fr on_en on_fr; do
+    breaks_rule "a switch with an empty $column" 23514 "UPDATE site.switch SET $column = ' ' WHERE key = 'github'"
+done
+breaks_rule 'a switch with no key' 23514 "UPDATE site.switch SET key = '' WHERE key = 'github'"
+breaks_rule 'a switch key used twice' 23505 "UPDATE site.switch SET key = 'signups' WHERE key = 'github'"
+allowed rdvba_owner 'a switch added with no state is off' 'f' "
+    INSERT INTO site.switch (key, title_en, title_fr, off_en, off_fr, on_en, on_fr)
+    VALUES ('invented-switch', 'Invented', 'Inventé', 'Off.', 'Fermé.', 'On.', 'Ouvert.') RETURNING is_on"
+
+# scripts/message.sql, run as the README says. A day ago and tomorrow are the test's, so the message shows whenever it runs.
+cp "$source/scripts/message.sql" filled.sql
+messages="SELECT message FROM site.message ORDER BY key"
+query rdvba_owner "$messages" >before.txt
+if found=$(run_script filled.sql); then failed 'the message script refuses a template left unfilled' "$found"
+elif [[ $found == *'violates check constraint'* ]]; then passed 'the message script refuses a template left unfilled'
+else failed 'the message script refuses a template left unfilled' "$found"; fi
+if found=$(diff before.txt <(query rdvba_owner "$messages")); then passed 'and changes nothing'; else failed 'and changes nothing' "$found"; fi
+
+# an hour ago: it starts after invented-now, so of the two that show, it is the one visitors get.
+starts=$(date -u -d '1 hour ago' '+%F %H:%M')
+fill key invented-script
+fill kind danger
+fill starts_at "$starts"
+fill ends_at "$(date -u -d tomorrow '+%F %H:%M')"
+fill text_en Careful.
+fill text_fr "Prudence, l''été."
+# the person's own time zone is not UTC here, and the script must not read the times in it.
+found=$(as rdvba-deploy env PGTZ=EST5 psql -X -U rdvba_owner -d rdvba --no-align --tuples-only -f - <filled.sql 2>&1) || true
+if [[ $found == *'added|invented-script'*"invented-script|danger|Careful.|Prudence, l'été."* ]]; then passed 'the script adds a message, and says which one visitors get'
+else failed 'the script adds a message, and says which one visitors get' "$found"; fi
+allowed rdvba_owner 'and reads a time with no offset as UTC' "$starts" "SELECT to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') FROM site.message WHERE key = 'invented-script'"
+query rdvba_owner "$messages" >added.txt
+if found=$(diff before.txt <(grep -v '^(invented-script,' added.txt)); then passed 'and changes no other message'; else failed 'and changes no other message' "$found"; fi
+
+found=$(run_script filled.sql) || true
+if [[ $found == *'corrected|invented-script'* ]]; then passed 'the message script runs again'; else failed 'the message script runs again' "$found"; fi
+if found=$(diff added.txt <(query rdvba_owner "$messages")); then passed 'and gives the same row'; else failed 'and gives the same row' "$found"; fi
+
+fill shown no
+found=$(run_script filled.sql) || true
+if [[ $found == *'corrected|invented-script'*'invented-now|warning|Now.|Maintenant.'* ]]; then passed 'the script withdraws a message, and visitors get the one that was behind it'
+else failed 'the script withdraws a message, and visitors get the one that was behind it' "$found"; fi
+
+# scripts/switch.sql, on the invented switch: the ones of the change stay as they are, for test-routes.sh.
+cp "$source/scripts/switch.sql" filled.sql
+switches="SELECT switch FROM site.switch ORDER BY key"
+query rdvba_owner "$switches" >before.txt
+for refused_script in "$source/scripts/switch.sql" filled.sql; do
+    if found=$(run_script "$refused_script"); then failed 'the switch script refuses a template left unfilled, or an unknown key' "$found"
+    elif [[ $found == *'violates'* ]]; then passed 'the switch script refuses a template left unfilled, or an unknown key'
+    else failed 'the switch script refuses a template left unfilled, or an unknown key' "$found"; fi
+    fill title_en Invented
+    fill title_fr Inventé
+    fill off_en Off.
+    fill off_fr Fermé.
+    fill on_en On.
+    fill on_fr "Ouvert, l''été."
+done
+if found=$(diff before.txt <(query rdvba_owner "$switches")); then passed 'and changes nothing'; else failed 'and changes nothing' "$found"; fi
+
+fill key invented-switch
+fill on yes
+found=$(run_script filled.sql) || true
+if [[ $found == *'changed|invented-switch'*"invented-switch|t|Invented|Inventé|On.|Ouvert, l'été."* ]]; then passed 'the script turns a switch on, and says what visitors get'
+else failed 'the script turns a switch on, and says what visitors get' "$found"; fi
+allowed rdvba_open 'reads the switch as the script left it' 't' "SELECT is_on FROM pub.switch WHERE key = 'invented-switch'"
+query rdvba_owner "$switches" >changed.txt
+if found=$(diff <(grep -v '^(invented-switch,' before.txt) <(grep -v '^(invented-switch,' changed.txt)); then passed 'and changes no other switch'; else failed 'and changes no other switch' "$found"; fi
+
+found=$(run_script filled.sql) || true
+if [[ $found == *'changed|invented-switch'* ]]; then passed 'the switch script runs again'; else failed 'the switch script runs again' "$found"; fi
+if found=$(diff changed.txt <(query rdvba_owner "$switches")); then passed 'and gives the same row'; else failed 'and gives the same row' "$found"; fi
+
+fill on no
+found=$(run_script filled.sql) || true
+if [[ $found == *'invented-switch|f|Invented|Inventé|Off.|Fermé.'* ]]; then passed 'the script turns a switch off'; else failed 'the script turns a switch off' "$found"; fi
+
+for text in title_en title_fr off_en off_fr on_en on_fr; do fill "$text" ''; done
+fill on yes
+found=$(run_script filled.sql) || true
+if [[ $found == *'changed|invented-switch'* ]] && diff changed.txt <(query rdvba_owner "$switches") >/dev/null; then passed 'a text left empty stays as it is'
+else failed 'a text left empty stays as it is' "$found"; fi
+
+fill on ''
+fill title_en Renamed
+found=$(run_script filled.sql) || true
+if [[ $found == *'invented-switch|t|Renamed|Inventé|'* ]]; then passed 'a switch whose state is left empty stays on, with its new text'
+else failed 'a switch whose state is left empty stays on, with its new text' "$found"; fi
+query rdvba_owner "DELETE FROM site.switch WHERE key = 'invented-switch'"
+
 # --- the log
 
 # the error quotes the row to the one who sent it, and the log doesn't

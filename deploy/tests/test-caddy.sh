@@ -44,7 +44,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", 5000), Upstream).serve_forever()
 upstream=$!
 
 # a .localhost name gets a certificate that Caddy signs itself.
-docker run --detach --name test-caddy --network host --volume "$RUNNER_TEMP/Caddyfile.test:/etc/caddy/Caddyfile:ro" "$image" >/dev/null
+docker run --detach --name test-caddy --network host --tmpfs /var/lib/caddy --volume "$RUNNER_TEMP/Caddyfile.test:/etc/caddy/Caddyfile:ro" "$image" >/dev/null
 
 # ask <name> <path> <curl options...>: the status of the answer, and where it redirects to
 ask() {
@@ -58,6 +58,8 @@ for _ in {1..30}; do
     sleep 1
 done
 same 'the site is passed on' '200 ' "$(ask "$name" /)"
+same 'search engines are told to leave the name out' 'noindex' \
+    "$(curl --silent --insecure --noproxy '*' --max-time 30 --resolve "$name:443:127.0.0.1" --output /dev/null --write-out '%header{x-robots-tag}' "https://$name/")"
 same 'www is sent to the name, for good, with its path and query' "301 https://$name/about?lang=fr" "$(ask "www.$name" '/about?lang=fr')"
 
 # body <bytes>: the status of the answer to a request with that many bytes
@@ -66,4 +68,17 @@ body() {
 }
 same 'a request of 64 kB is passed on' '200 ' "$(body 64000)"
 same 'a larger one is refused' '413 ' "$(body 64001)"
+
+if curl --silent --noproxy '*' --max-time 5 --output /dev/null http://127.0.0.1:2019/config/; then
+    same "no other program reads or changes Caddy's settings" 'no answer' 'an answer'
+fi
+echo "ok      no other program reads or changes Caddy's settings"
+docker exec test-caddy caddy reload --force --config /etc/caddy/Caddyfile >/dev/null 2>&1 || same 'Caddy itself takes them again' 'reloaded' 'refused'
+echo 'ok      Caddy itself takes them again'
+
+kill "$upstream"
+wait "$upstream" 2>/dev/null || true
+upstream=
+same 'a site that is down is a 502' '502 ' "$(ask "$name" /while-down)"
+same "and Caddy's log has nothing of the request" 0 "$(docker logs test-caddy 2>&1 | grep --count while-down || true)"
 echo 'Everything passed.'

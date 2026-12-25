@@ -16,17 +16,20 @@ This project demonstrates the RDCore platform running in production; it serves a
 
 ## What works
 
-The front end, in React and TypeScript, writes each page to an HTML file in French and in English. Home, about, FAQ, roadmap and contact have their texts; privacy and terms are placeholders. Downloads and news ask the backend for what they show: until it has their routes, the pages say where else to look. The site's message doesn't show yet: the page needs the message's kind, which the backend's answer doesn't have.
+The front end, in React and TypeScript, writes each page to an HTML file in French and in English. Home, about, FAQ, roadmap and contact have their texts; privacy and terms are placeholders. Downloads and news ask the backend for what they show. When there is no answer, each of these two pages says where else to look.
 
-The backend answers five routes. None needs a user or a database.
+The backend answers eight routes. None needs a user. Health, about and the pages' texts need no database, and the other routes read it.
 
 |Route|Answer|
 |---|---|
 |`GET /api/health`|`"up"`|
 |`GET /api/about`|The site's version, and the version of the RDCore platform that runs it: `{"site":"0.1.0","platform":"0.6.0-alpha"}`|
 |`GET /api/content/{page}/{lang}`|The text of a page, as HTML, in `en` or `fr`: `{"content":"…"}`. A page or a language the site doesn't have is a 404. The one page there is now is a placeholder.|
-|`GET /api/admin/sitemessage`|The message that every page shows between two dates, in both languages, and whether it shows now.|
-|`GET /api/admin/sitestatus`|The site's switches, with the texts the pages show for each.|
+|`GET /api/admin/sitemessage`|The message that shows at this moment, from the [database](database/README.md#the-message-and-the-switches): `{"key":…,"messageEN":…,"messageFR":…,"kind":…}`. A 204 when none shows.|
+|`GET /api/admin/sitestatus`|The site's switches, from the [database](database/README.md#the-message-and-the-switches): each one's state, and its texts in both languages.|
+|`GET /api/downloads/categories`|The categories of files, each with its published versions, from the [database](database/README.md). A 404 while the downloads' switch is off.|
+|`GET /api/downloads/item/{file}`|Sends the visitor to the newest published version of a file. A file the site doesn't offer is a 404.|
+|`GET /api/blog/latest`|The ten newest posts of the blog, newest first, each with its title, address and time, from the [database](database/README.md): `{"items":[…]}`. With no post, the list is empty.|
 
 A route is a procedure of a class module, and annotations make it one. The essentials of [`HealthController`](backend/site/HealthController.cls):
 
@@ -46,21 +49,25 @@ End Function
 ```vb
 Public Sub Run(ByVal builder As RDWeb.WebApplicationBuilder)
     SiteOptions.Create builder.Configuration
+    PublicDatabase.Check builder.Configuration
 
     AddServices builder.Services
 End Sub
 
+' Each name is the class's default instance ('@PredeclaredId). RDWeb uses only its class.
 Private Sub AddServices(ByVal services As RDWeb.ServiceCollection)
-    services.AddScoped IClock, SystemClock
     services.AddScoped ISiteOptions, SiteOptions
     services.AddScoped IContentStore, ContentFolder
     services.AddScoped IPages, PublishedPages
-    services.AddScoped IMessages, SiteMessages
-    services.AddScoped ISwitches, DefaultSwitches
+    services.AddScoped IMessages, SqlMessages
+    services.AddScoped ISwitches, SqlSwitches
+    services.AddScoped IPublicDatabase, PublicDatabase
+    services.AddScoped IDownloads, SqlDownloads
+    services.AddScoped IPosts, SqlPosts
 End Sub
 ```
 
-Each service is an interface and the class that provides it. The class's `Create` function does what a constructor does in ASP.NET Core: its parameters name the services it needs, and RDWeb gives them. A controller that needs services has a `Create` too. For a request to `sitemessage`, RDWeb makes the switches, the settings, the content folder, the clock and the message's service, then [`SiteController`](backend/site/SiteController.cls). The tests call the same `Create` functions, and give them fakes, such as [`FakeClock`](backend/tests/FakeClock.cls), in place of the clock and the files.
+Each service is an interface and the class that provides it. The class's `Create` function does what a constructor does in ASP.NET Core: its parameters name the services it needs, and RDWeb gives them. A controller that needs services has a `Create` too. For a request to `sitemessage`, RDWeb makes the database, the switches' service and the message's service, then [`SiteController`](backend/site/SiteController.cls). The tests call the same `Create` functions, and give them fakes, such as [`FakeMessages`](backend/tests/FakeMessages.cls), in place of the database and the files.
 
 |Folder|What it holds|
 |---|---|
@@ -79,11 +86,13 @@ With Git, PowerShell 7.4 or later, and the [.NET 11 SDK](https://dotnet.microsof
 ./tools/Test-Backend.ps1
 ```
 
-The first script gets the published platform, at the versions [`Versions.bas`](backend/site/Versions.bas) declares, into `.platform`. The second checks how the pages' texts are published, compiles the backend, runs its tests, and calls its routes on a local port. Then, to serve the backend yourself on Linux (on Windows, the host is `RDCore.Web.Host.exe`), publish the texts to a folder outside the repository, give the host that folder's full path in `SITE_RELEASE`, and start it:
+The first script gets the published platform, at the versions [`Versions.bas`](backend/site/Versions.bas) declares, into `.platform`. The second checks how the pages' texts are published, compiles the backend, runs its tests, and calls its routes on a local port. Then, to serve the backend yourself on Linux (on Windows, the host is `RDCore.Web.Host.exe`), publish the texts to a folder outside the repository, give the host that folder's full path in `SITE_RELEASE`, tell it how to reach the database, and start it. The host doesn't start without the database's settings, but it does when no database answers: only the routes that read the database are then errors.
 
 ```powershell
 ./tools/Publish-Content.ps1 -Destination ../release
 $env:SITE_RELEASE = (Resolve-Path ../release).Path
+$env:RDWeb__Data__open__Provider = 'PostgreSQL'
+$env:RDWeb__Data__open__ConnectionString = 'Host=localhost;Database=rdvba;Username=rdvba_open'
 ./.platform/rdcore/Extensions/RDCore.Web/RDCore.Web.Host --RDWeb:Composition backend/site/bin/Release/Site.rdcomposition --urls http://localhost:5000
 ```
 

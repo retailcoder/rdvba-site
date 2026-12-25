@@ -8,7 +8,7 @@ The site's PostgreSQL database: its changes, as numbered SQL files, the script t
 |`apply-database.sh`|Applies the changes that the database doesn't have yet.|
 |`scripts/`|Templates that add or correct a row by hand.|
 |`server/`|What a new server needs once: the database, its users and PostgreSQL's settings.|
-|`tests/`|The test that continuous integration runs on a new server.|
+|`tests/`|The tests that continuous integration runs on a new server.|
 
 ## Changes
 
@@ -31,7 +31,7 @@ One mistake can't be undone: a change that ends its own transaction. The script 
 |`rdvba_owner`|The deployment|Owns the database, and the schemas `site` and `pub`|
 |`rdvba_site`|Nothing yet|Can read `pub`. In `site`, only what a change grants|
 |`rdvba_open`|The backend, for public routes|Can read `pub`|
-|`rdvba_blog`|The job that reads the blog's posts|In `site`, only what a change grants|
+|`rdvba_blog`|[The hourly job that reads the blog's posts](../deploy/README.md#the-blogs-posts)|In `site`, only what a change grants|
 
 `site` holds the tables, and `pub` the views that visitors' answers are read from. A view made in `pub` can be read by `rdvba_site` and `rdvba_open` at once. A table or a function of `site` can be used by its owner only, until its change grants a right.
 
@@ -53,6 +53,22 @@ psql -X -U rdvba_owner -d rdvba -f - < download.sql
 
 It prints `added` or `corrected`, then every version of that file: its date, whether it is published, and whether it is the newest published one (`is_the_link`). The same copy run twice gives the same row. An error, such as an unknown category, a title missing in one language or an address elsewhere than on GitHub and the site, leaves the database as it was.
 
+## The message and the switches
+
+The message that every page shows, and the switches, are rows. `scripts/message.sql` adds or corrects one message, and `scripts/switch.sql` changes one switch and its texts: what is left empty stays as it is. Fill a copy outside the repository, then run it as above:
+
+```bash
+psql -X -U rdvba_owner -d rdvba -f - < message.sql
+```
+
+- A message shows while it is set to show, from its start and until its end, by the database's clock. When two show, visitors get the one that started last, or the first by key when both started at the same time. A time with no offset is in UTC.
+- `kind` is `info`, `success`, `warning` or `danger`. To withdraw a message, run its own copy again with `shown` set to `no`.
+- A browser remembers a closed message by its key, so a new message has a new key.
+- To turn a switch on or off, give `switch.sql` its key, and `yes` or `no` as `on`.
+- A new switch's row comes with the change that brings the code which asks for its key, and the script adds none. A key with no row is off.
+
+Each script prints what visitors now get. The same copy run twice gives the same row, and an error leaves the database as it was.
+
 ## Setting up a server
 
 There is no password: PostgreSQL listens on the machine's own socket only, and recognizes the system's users.
@@ -64,4 +80,4 @@ There is no password: PostgreSQL listens on the machine's own socket only, and r
 
 ## Tests
 
-Continuous integration starts PostgreSQL in a container. `tests/set-up-server.sh` does steps 1 and 2 in it. `tests/test-database.sh` does steps 3 and 4, then tries what each user can and can't do. It all runs in GitHub Actions only.
+Continuous integration starts PostgreSQL in a container. `tests/set-up-server.sh` does steps 1 and 2 in it. `tests/test-database.sh` does steps 3 and 4, then tries what each user can and can't do. It also runs the [blog's job](../deploy/README.md#the-blogs-posts) on feeds that it makes, with a `curl` of its own, so no test asks the blog. `tests/test-routes.sh` then runs the release of the site in the same container, adds invented files, posts and messages, and compares the answers of the routes that read them, field by field, with what [`api.ts`](../frontend/src/api.ts) expects. It also changes the switches, and compares their answer with the rows that the changes add. It all runs in GitHub Actions only.

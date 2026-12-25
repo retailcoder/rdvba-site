@@ -112,12 +112,7 @@ jobs:
       - name: Test the page list and the built files
         run: npm test
 
-      - name: Get the browser
-        run: npx playwright install --with-deps chromium
-
-      - name: Open each page in the browser
-        run: npm run test:browser
-
+      # before the browser is there: nothing that comes with it can change them.
       - name: Keep the pages for the release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,6 +121,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 3
+
+      - name: Get the browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Open each page in the browser
+        run: npm run test:browser
 
   deployment:
     name: Deployment
@@ -198,9 +199,9 @@ jobs:
 
   database:
     name: Database
-    needs: database-password
+    needs: [database-password, backend]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       # it publishes no port. PostgreSQL's image wants a password to start, and nothing connects with it.
       postgres:
@@ -226,7 +227,23 @@ jobs:
           SERVER: ${{ job.services.postgres.id }}
         run: ./database/tests/set-up-server.sh "$SERVER"
 
-      - name: Apply the changes, and try each user's rights
+      - name: Apply the changes, and try each user's rights and the blog's job
         env:
           SERVER: ${{ job.services.postgres.id }}
         run: docker exec --env GITHUB_ACTIONS "$SERVER" /srv/database/tests/test-database.sh
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Get the release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Ask the release what it reads from the database
+        env:
+          SERVER: ${{ job.services.postgres.id }}
+        run: ./database/tests/test-routes.sh "$SERVER" "$RUNNER_TEMP/release/release.tar.gz"

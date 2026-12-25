@@ -119,6 +119,7 @@ P
 
 useradd --system --create-home --home-dir /var/lib/rdvba-deploy --shell /bin/bash rdvba-deploy
 useradd --system --no-create-home --shell /usr/sbin/nologin rdvba-web
+useradd --system --no-create-home --shell /usr/sbin/nologin rdvba-blog
 install -d /srv/rdvba /etc/rdvba /run/sshd
 install -d -o rdvba-deploy -g rdvba-deploy /srv/rdvba/releases
 install -d -o rdvba-deploy -m 750 /var/backups/rdvba
@@ -134,6 +135,8 @@ same 'and installed nothing' 'none' "$(ls /etc/ssh/sshd_config.d/10-rdvba-deploy
 echo 'AllowUsers root' >>/etc/ssh/sshd_config.d/00-test.conf
 refused 'install.sh wants the key of the backups in production' 'backup.pub' bash "$install" production "$work/key.pub"
 works 'install.sh installs' bash "$install" staging "$work/key.pub"
+same 'with the job that reads the blog, started by its timer' '755 644 644 1' \
+    "$(stat --format=%a /usr/local/lib/rdvba/refresh-blog /etc/systemd/system/rdvba-blog.{service,timer} | paste -sd' ') $(grep -c '^systemctl enable .*rdvba-blog.timer' "$calls")"
 works 'install.sh installs again' bash "$install" staging "$work/key.pub"
 same 'the key is restricted, and its comment is left out' \
     "restrict,command=\"/usr/local/lib/rdvba/receive-release\" $(cut -d' ' -f1,2 "$work/key.pub") deploy" "$(cat /etc/rdvba/deploy.keys)"
@@ -279,9 +282,17 @@ if [[ $said == *marked* ]]; then failed 'nor is a refused value' "$said"; else p
 
 # --- production, and the old releases
 
-echo production >/etc/rdvba/environment
-touch "$work/backup-fails"
+# the server that was staging becomes production, with a key of its own
 echo 'a key' >/etc/rdvba/backup.pub
+ssh-keygen -q -t ed25519 -N '' -f "$work/production"
+works 'install.sh makes a staging server a production one' bash "$install" production "$work/production.pub"
+same 'it is marked as one, and keeps its settings' 'production AllowedHosts=site.example' "$(cat /etc/rdvba/environment /etc/rdvba/site.env | paste -sd' ')"
+runs 'it runs what it ran' "$two" "$one"
+refused 'the key it had as staging opens nothing' 'Permission denied' asks
+mv --force "$work/production" "$work/key"
+mv --force "$work/production.pub" "$work/key.pub"
+DEPLOY_KEY=$(cat "$work/key")
+touch "$work/backup-fails"
 : >"$calls"
 refused 'production: a backup that fails stops everything' 'the backup failed' sent "$good" "$work/$good.proof" "$right"
 hidden "and pg_dump's own words stay on the server"
